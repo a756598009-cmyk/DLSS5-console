@@ -1,0 +1,8 @@
+限帧方式选项修复
+
+依据 OpenNR-Installer 0.9.9 源码中的中文资源：
+method=0：平滑
+method=1：低延迟
+
+MFC 下拉框已按上述顺序显示。原有 FrameLimiter.method 的读取、保存及 0/1 数值映射保持不变。
+本次仅修复限帧方式选项显示，不涉及 NRLive 内部算法。

@@ -1,0 +1,35 @@
+DLSS5 MFC UI - complete dropdown / choice-popup refresh audit
+
+Standard custom dropdowns (DrawCombo):
+ID 0  Capture target mode
+ID 1  Capture source (WGC / DXGI)
+ID 2  Motion-vector backend (FastMV / AMD optical flow)
+ID 3  Upscaler (FSR 4 / FSR 3.1 / native)
+ID 4  Frame limiter method
+ID 6  HUD preset
+ID 7  HUD counter position
+ID 8  Startup countdown
+ID 5  Reserved; no DrawCombo instance currently creates it.
+
+Other popup-style selectors audited:
+- Capture target picker popup (window/process list, refresh, paging, executable browse, select, outside-close).
+- NR advanced-setting choice popup (open, choose, outside-close, disabled/invalid state).
+
+Final changes:
+- Capture target picker popup now invalidates only its own list region and target row.
+- Refresh and paging repaint the union of the old and new popup bounds. This clears stale rows if the list shrinks on refresh or the last page has fewer entries.
+- Selecting a target or browsing an executable repaints the popup and target row only.
+- Clicking outside closes and clears only the popup region.
+- Startup validation that opens the target picker uses a local dirty rectangle.
+- Status text invalidation is restricted to the Settings status strip where it is actually drawn.
+- Standard dropdowns retain local anchor + popup invalidation and dependent-region updates.
+- NR choice popup open/select/outside-close invalidates only its anchor/popup region.
+
+Not part of dropdowns:
+- Tabs, page navigation, window resize, scroll, and other independent controls retain their own refresh behavior.
+- Other remaining Invalidate(FALSE) calls are for non-dropdown UI changes or layout/scroll/window events.
+
+Verification:
+- ZIP integrity checked after packaging.
+- Source-level audit of all DrawCombo call sites and popup handlers completed.
+- Not compiled or runtime-tested in Windows/VS2022 in this environment.

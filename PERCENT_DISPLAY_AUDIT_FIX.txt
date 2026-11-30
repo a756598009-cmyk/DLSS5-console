@@ -1,0 +1,23 @@
+NRLive percentage / unit display audit (based on OpenNR-Installer 0.9.9 NrLiveConfig.cs)
+
+Changes:
+- Added explicit NrUiSetting.unit metadata mapped from NrLiveConfig's source Unit values.
+- Range display now mirrors NrLiveSetting.Shown(): when scale > 1 and unit != "%", divide the UI integer by scale; otherwise show the integer; then append the exact source unit.
+- This fixes scale=100 values whose source unit is not "%" (EV, stops, blank-unit decimal values), as well as scale=10000/1000/10 values.
+- Removed key-name heuristics that incorrectly appended '%' to PaperWhiteScale and Look ranges, and incorrectly treated ChromaClamp / preprocess bias as whole-number values.
+- Bridge [DLSSNR] ranges retain whole-number percent display.
+
+Representative source-consistent display checks:
+- OpenNR percentage: 100 at scale=100, unit="%" -> 100%
+- OpenNR ChromaClamp: 100 at scale=100, unit=" stops" -> 1 stops
+- OpenNR PreprocessBias: 100 at scale=100, unit=" EV" -> 1 EV
+- OpenNR WhitePoint: 100 at scale=100, unit="" -> 1
+- OpenNR Fast*Passes: 300 at scale=100, unit="" -> 3
+- OpenNR PaperWhiteScale: 25375 at scale=10000, unit="" -> 2.5375
+- OpenNR ProxyAnchor: 40 at scale=10, unit=" nits" -> 4 nits
+- OpenNR PQCalibration: 1000 at scale=1000, unit="" -> 1
+- OpenNR LookDetailRadius: 100 at scale=100, unit=" %" -> 1 %
+- Bridge range: 100 at scale=1, unit="%" -> 100%
+
+Configuration loading/saving, stored numeric values, slider bounds and defaults were not changed.
+VS2022 compilation/runtime validation was not performed in this environment.

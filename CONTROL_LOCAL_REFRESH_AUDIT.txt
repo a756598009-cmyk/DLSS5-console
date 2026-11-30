@@ -1,0 +1,17 @@
+DLSS5 MFC UI - control-scoped refresh pass
+
+Scope completed in this pass:
+- Standard sliders: invalidate only the slider row (label, track, thumb and live value).
+- NR advanced sliders: invalidate only the edited setting row.
+- Toggle controls: invalidate their own row; dependent NR/HUD areas are refreshed only where their visual state/preview depends on the toggle.
+- NR master switch: refresh NR content region because it changes enabled/disabled styling of dependent settings.
+- NR group expand/collapse and NR advanced-settings expand/collapse: refresh from the changed group/expander downward plus scrollbar gutter, because rows below move.
+- Main-page advanced settings expand/collapse: refresh affected content region plus scrollbar.
+- Scrollbar thumb drag, track paging, mouse-wheel and keyboard page navigation: refresh only the feature viewport and scrollbar gutter.
+- Settings hotkey/Bind Bypass editing: refresh only the hotkey settings panel.
+- Hamburger menu: refresh only menu popup and menu button.
+- Status/progress updates: refresh the status/progress panel.
+- OnPaint background: changed from Graphics::Clear to FillRectangle so partial paint requests do not force a full-surface clear; drawing remains clipped to the paint update region.
+- Kept full invalidation for window resize and switching between the main/settings page; these change overall layout.
+
+The source package has not been compiled or runtime-tested on Windows/Visual Studio 2022 in this environment.
