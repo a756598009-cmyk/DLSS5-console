@@ -56,6 +56,7 @@ protected:
 private:
     ULONG_PTR m_gdiplusToken = 0;
     bool m_draggingSlider = false;
+    bool m_draggingXeFGSlider = false;
     bool m_draggingWindow = false;
     bool m_draggingScroll = false;
     int m_scrollOffset = 0;
@@ -98,6 +99,18 @@ private:
     bool m_frameLimiter = false;
     int m_fpsLimit = 60;
     int m_limiterMethod = 0;
+
+    // XeFG settings consumed by NRLive.exe through scaleconfig.ini.
+    // The runtime clamps the requested total multiplier to its supported range.
+    int m_fgBackend = 0;       // 0=FSR, 1=XeFG
+    int m_xefgMultiplier = 2;  // requested total multiplier; runtime must clamp to device capability
+    bool m_xefgExperimentalDepth = true;
+    bool m_xefgExtraPacing = true;
+    bool m_loggingEnabled = false;
+    std::array<CRect, 2> m_fgBackendRects{};
+    CRect m_xefgSliderRect;
+    CRect m_xefgDepthRect;
+    CRect m_xefgExtraPacingRect;
 
     bool m_nrEnabled = true;
     bool m_originalModel = false;

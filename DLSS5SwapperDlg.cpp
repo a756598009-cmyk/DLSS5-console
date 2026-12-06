@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include <winhttp.h>
 #include <urlmon.h>
 #include <commctrl.h>
@@ -543,20 +543,51 @@ static bool FindNrLiveExeRecursive(const std::wstring& root, std::wstring& found
 
 static void InstallNrLiveWorker(HWND target, std::wstring appDir, std::wstring cacheDir)
 {
-    const std::wstring asset = L"https://github.com/a756598009-cmyk/DLSS5-console/releases/download/v2.0/nrlive2.0.zip";
+    const std::wstring asset = L"https://github.com/a756598009-cmyk/DLSS5-console/releases/download/v3.0/nrlive3.0.zip";
     const std::wstring routes[] = {
         L"https://gh-proxy.com/" + asset,
         L"https://ghfast.top/" + asset,
         L"https://ghproxy.net/" + asset,
         asset
     };
-    const std::wstring zipPath = cacheDir + L"\\nrlive2.0.zip";
+    const std::wstring zipPath = cacheDir + L"\\nrlive3.0.zip";
     const std::wstring partPath = zipPath + L".part";
-    const std::wstring stageDir = cacheDir + L"\\nrlive2.0.installing";
-    const std::wstring finalDir = cacheDir + L"\\nrlive2.0";
-    const std::wstring logPath = cacheDir + L"\\nrlive2.0-install.log";
-    AppendNrLiveInstallLog(logPath, L"开始安装 NRLive 依赖");
+    const std::wstring stageDir = cacheDir + L"\\nrlive3.0.installing";
+    const std::wstring finalDir = cacheDir + L"\\nrlive3.0";
+    const std::wstring logPath = cacheDir + L"\\nrlive3.0-install.log";
+    const std::wstring sourceMarker = cacheDir + L"\\nrlive3.0.source.txt";
+    const std::wstring expectedSource = asset;
+    AppendNrLiveInstallLog(logPath, L"开始安装 NRLive 3.0 依赖；唯一认可来源：" + asset);
     SHCreateDirectoryExW(nullptr, cacheDir.c_str(), nullptr);
+
+    // 1.0 / 2.0 caches are never reused by the 3.0 console.
+    const std::wstring legacyPaths[] = {
+        cacheDir + L"\\nrlive", cacheDir + L"\\nrlive.zip", cacheDir + L"\\nrlive-install.log",
+        cacheDir + L"\\nrlive2.0", cacheDir + L"\\nrlive2.0.zip", cacheDir + L"\\nrlive2.0.zip.part",
+        cacheDir + L"\\nrlive2.0.installing", cacheDir + L"\\nrlive2.0-install.log",
+        cacheDir + L"\\nrlive1.0", cacheDir + L"\\nrlive1.0.zip", cacheDir + L"\\nrlive1.0.zip.part",
+        cacheDir + L"\\nrlive1.0.installing", cacheDir + L"\\nrlive1.0-install.log"
+    };
+    for (const auto& legacy : legacyPaths) {
+        if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const std::wstring removeLegacy = L"Remove-Item -LiteralPath " + PsQuote(legacy) + L" -Recurse -Force -ErrorAction SilentlyContinue";
+            RunPowerShellWait(removeLegacy, appDir);
+        }
+    }
+
+    // A folder/ZIP without an exact source marker is stale, even if it contains NRLive.exe.
+    auto readMarker = [](const std::wstring& path) -> std::wstring {
+        std::wifstream f(path);
+        if (!f) return {};
+        std::wstring value; std::getline(f, value); return value;
+    };
+    if (readMarker(sourceMarker) != expectedSource) {
+        const std::wstring removeStale = L"$ErrorActionPreference='SilentlyContinue';foreach($p in @(" +
+            PsQuote(finalDir) + L"," + PsQuote(stageDir) + L"," + PsQuote(zipPath) + L"," + PsQuote(partPath) + L")){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}};";
+        RunPowerShellWait(removeStale, appDir);
+        DeleteFileW(sourceMarker.c_str());
+        AppendNrLiveInstallLog(logPath, L"缓存来源标记不存在或与 v3.0 官方 Release 地址不一致，已清理旧缓存，准备重新下载");
+    }
 
     // Recovery is idempotent: keep a valid final install, otherwise recover a
     // completed staging directory before attempting another network download.
@@ -615,7 +646,7 @@ static void InstallNrLiveWorker(HWND target, std::wstring appDir, std::wstring c
             GetFileAttributesW(zipPath.c_str()) != INVALID_FILE_ATTRIBUTES &&
             !validZip(zipPath)) {
             DeleteFileW(zipPath.c_str());
-            AppendNrLiveInstallLog(logPath, L"已删除校验失败的 nrlive2.0.zip");
+            AppendNrLiveInstallLog(logPath, L"已删除校验失败的 nrlive3.0.zip");
         }
         std::wstring cleanup = L"$ErrorActionPreference='SilentlyContinue';if(Test-Path -LiteralPath " +
             PsQuote(stageDir) + L"){Remove-Item -LiteralPath " + PsQuote(stageDir) + L" -Recurse -Force}";
@@ -663,6 +694,22 @@ static void InstallNrLiveWorker(HWND target, std::wstring appDir, std::wstring c
             AppendNrLiveInstallLog(logPath, L"ZIP 中央目录、压缩数据及 NRLive.exe 验证通过");
             if (MoveFileExW(partPath.c_str(), zipPath.c_str(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                HANDLE marker = CreateFileW(sourceMarker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (marker != INVALID_HANDLE_VALUE) {
+                    const std::string markerUtf8 = WideToUtf8(expectedSource + L"\n");
+                    DWORD written = 0;
+                    const BOOL markerOk = WriteFile(marker, markerUtf8.data(), (DWORD)markerUtf8.size(), &written, nullptr);
+                    FlushFileBuffers(marker); CloseHandle(marker);
+                    if (!markerOk || written != markerUtf8.size()) {
+                        DeleteFileW(zipPath.c_str());
+                        AppendNrLiveInstallLog(logPath, L"无法写入依赖来源标记，拒绝使用该缓存");
+                        continue;
+                    }
+                } else {
+                    DeleteFileW(zipPath.c_str());
+                    AppendNrLiveInstallLog(logPath, L"无法创建依赖来源标记，拒绝使用该缓存");
+                    continue;
+                }
                 downloaded = true;
                 break;
             }
@@ -701,16 +748,16 @@ static void InstallNrLiveWorker(HWND target, std::wstring appDir, std::wstring c
             L"$msg='直接解压失败: '+$_.Exception.ToString();"
             L"Add-Content -LiteralPath " + PsQuote(logPath) + L" -Encoding UTF8 -Value $msg;"
             L"exit 1}";
-        AppendNrLiveInstallLog(logPath, L"ZIP 已验证，开始直接解压到缓存\\nrlive2.0 目录");
+        AppendNrLiveInstallLog(logPath, L"ZIP 已验证，开始直接解压到缓存\\nrlive3.0 目录");
         const bool extractOk = RunPowerShellWait(script, appDir);
         if (target && IsWindow(target)) PostMessageW(target, WM_DLSS5_DEPENDENCY_INSTALL_PROGRESS, 99, 3);
         installed = extractOk && hasExe(finalDir);
         if (installed) AppendNrLiveInstallLog(logPath, L"安装成功：已按 ZIP 内部真实路径定位 NRLive.exe，DLSS5 开关将直接调用此文件");
-        else AppendNrLiveInstallLog(logPath, L"安装失败：ZIP 解压后整个 nrlive2.0 目录树中都没有 NRLive.exe");
+        else AppendNrLiveInstallLog(logPath, L"安装失败：ZIP 解压后整个 nrlive3.0 目录树中都没有 NRLive.exe");
     }
 
     if (installed) {
-        // Clean the legacy v1 cache only after the v2.0 NRLive.exe is verified.
+        // Clean the legacy v1 cache only after the v3.0 NRLive.exe is verified.
         // If the old executable is still running, removal may fail; record that fact.
         const std::wstring oldDir = cacheDir + L"\\\\nrlive";
         const std::wstring oldZip = cacheDir + L"\\\\nrlive.zip";
@@ -720,9 +767,9 @@ static void InstallNrLiveWorker(HWND target, std::wstring appDir, std::wstring c
             L"foreach($p in @(" + PsQuote(oldDir) + L"," + PsQuote(oldZip) + L"," + PsQuote(oldLog) + L")){"
             L"if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}}";
         if (RunPowerShellWait(cleanupOld, appDir)) {
-            AppendNrLiveInstallLog(logPath, L"NRLive 2.0 安装验证成功，已清理旧版 nrlive 文件夹、nrlive.zip 和 nrlive-install.log");
+            AppendNrLiveInstallLog(logPath, L"NRLive 3.0 安装验证成功，已清理旧版 nrlive 文件夹、nrlive.zip 和 nrlive-install.log");
         } else {
-            AppendNrLiveInstallLog(logPath, L"NRLive 2.0 已安装验证成功，但旧版缓存清理失败；可能有旧版 NRLive.exe 正在运行，请关闭旧进程后重试清理");
+            AppendNrLiveInstallLog(logPath, L"NRLive 3.0 已安装验证成功，但旧版缓存清理失败；可能有旧版 NRLive.exe 正在运行，请关闭旧进程后重试清理");
         }
     }
 
@@ -783,7 +830,7 @@ static std::wstring Utf8ToWide(const std::string& value)
 
 static bool HttpGetText(const wchar_t* host, const wchar_t* path, std::string& body, std::wstring& error)
 {
-    HINTERNET session = WinHttpOpen(L"DLSS5Console/2.0",
+    HINTERNET session = WinHttpOpen(L"DLSS5Console/3.0",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = L"WinHttpOpen 失败，错误码：" + std::to_wstring(GetLastError()); return false; }
@@ -801,7 +848,7 @@ static bool HttpGetText(const wchar_t* host, const wchar_t* path, std::string& b
     }
 
     BOOL ok = WinHttpAddRequestHeaders(request,
-        L"User-Agent: DLSS5Console/2.0\r\nAccept: application/vnd.github+json\r\n",
+        L"User-Agent: DLSS5Console/3.0\r\nAccept: application/vnd.github+json\r\n",
         (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD) &&
         WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -1001,7 +1048,7 @@ LRESULT CDlss5SwapperDlg::OnUpdateCheckResult(WPARAM, LPARAM lParam)
     std::unique_ptr<UpdateCheckResult> result(reinterpret_cast<UpdateCheckResult*>(lParam));
     m_updateChecking = false;
     SetStatus(L"已就绪");
-    const std::wstring localVersion = L"v2.0";
+    const std::wstring localVersion = L"v3.0";
     if (!result || !result->success) {
         std::wstring msg = L"当前版本：" + localVersion + L"\n\n无法获取服务器最新版本。\n\n诊断信息：\n";
         msg += (result && !result->error.empty()) ? result->error : L"未收到有效的检查结果。";
@@ -1036,10 +1083,10 @@ LRESULT CDlss5SwapperDlg::OnUpdateCheckResult(WPARAM, LPARAM lParam)
     msg += result->notes;
 
     if (remoteIsNewer) {
-        msg += L"\n\n服务器版本高于本地版本，检测到可用更新。";
+        msg += L"\n\n检测到控制台版本与 GitHub 最新 Release 不一致，可更新到服务器最新版本。";
     }
     else {
-        msg += L"\n\n本地版本高于服务器版本，两个版本不一致。";
+        msg += L"\n\n本地版本与 GitHub 最新 Release 不一致，建议下载服务器最新版本。";
     }
 
     msg += L"\n\n点击“确定”打开原下载地址；点击“取消”不跳转。";
@@ -1149,8 +1196,16 @@ std::wstring CDlss5SwapperDlg::GetCacheDirectory() const
 
 bool CDlss5SwapperDlg::HasLocalNrLive() const
 {
+    const std::wstring cache = GetCacheDirectory();
+    const std::wstring installRoot = cache + L"\\nrlive3.0";
+    const std::wstring markerPath = cache + L"\\nrlive3.0.source.txt";
+    std::ifstream marker(markerPath, std::ios::binary);
+    if (!marker) return false;
+    const std::string actual((std::istreambuf_iterator<char>(marker)), std::istreambuf_iterator<char>());
+    const std::string expected = "https://github.com/a756598009-cmyk/DLSS5-console/releases/download/v3.0/nrlive3.0.zip\n";
+    if (actual != expected) return false;
     std::wstring found;
-    return FindNrLiveExeRecursive(GetCacheDirectory() + L"\\nrlive2.0", found);
+    return FindNrLiveExeRecursive(installRoot, found);
 }
 
 void CDlss5SwapperDlg::InstallDependencies()
@@ -1210,7 +1265,7 @@ LRESULT CDlss5SwapperDlg::OnDependencyInstallResult(WPARAM wParam, LPARAM)
         MessageBoxW(L"NRLive 依赖已成功安装到当前用户的本地缓存目录。", L"安装完成", MB_OK | MB_ICONINFORMATION);
     } else {
         SetStatus(L"依赖安装失败，请检查网络后重试");
-        MessageBoxW(L"依赖安装失败。请查看本地缓存目录中的 nrlive2.0-install.log，里面记录了下载线路、文件大小、ZIP 校验和解压错误。", L"安装依赖失败", MB_OK | MB_ICONWARNING);
+        MessageBoxW(L"依赖安装失败。请查看本地缓存目录中的 nrlive3.0-install.log，里面记录了下载线路、文件大小、ZIP 校验和解压错误。", L"安装依赖失败", MB_OK | MB_ICONWARNING);
     }
     InvalidateDesignRect(CRect(430,155,580,320));
     return 0;
@@ -1220,7 +1275,7 @@ void CDlss5SwapperDlg::FindNrLive()
 {
     // Extract the archive as-is. NRLive.exe may be at the archive root or inside
     // one or more folders; use the actual extracted executable and its directory.
-    const std::wstring installRoot = GetCacheDirectory() + L"\\nrlive2.0";
+    const std::wstring installRoot = GetCacheDirectory() + L"\\nrlive3.0";
     if (GetFileAttributesW(installRoot.c_str()) == INVALID_FILE_ATTRIBUTES)
         SHCreateDirectoryExW(nullptr, installRoot.c_str(), nullptr);
     std::wstring foundExe;
@@ -1247,6 +1302,11 @@ void CDlss5SwapperDlg::LoadSettings()
 {
     m_sharpness=_wtoi(IniRead(L"FSR",L"sharpness",L"65").c_str());
     m_frameGeneration=IniRead(L"FrameGeneration",L"enabled",L"0")!=L"0";
+    m_fgBackend=IniRead(L"FrameGeneration",L"backend",L"fsr")==L"xefg"?1:0;
+    m_xefgMultiplier=std::clamp(_wtoi(IniRead(L"XeFG",L"multiplier",L"2").c_str()),2,30);
+    m_xefgExperimentalDepth=IniRead(L"XeFG",L"experimental_depth",L"1")!=L"0";
+    m_xefgExtraPacing=IniRead(L"XeFG",L"ExtraPacing",L"1")!=L"0";
+    m_loggingEnabled=IniRead(L"Logging",L"enabled",L"0")!=L"0";
     m_frameLimiter=IniRead(L"FrameLimiter",L"enabled",L"0")!=L"0";
     m_fpsLimit=_wtoi(IniRead(L"FrameLimiter",L"fps",L"60").c_str());
     m_limiterMethod=_wtoi(IniRead(L"FrameLimiter",L"method",L"0").c_str());
@@ -1327,6 +1387,12 @@ void CDlss5SwapperDlg::SaveSettings()
 {
     IniWrite(L"FSR",L"sharpness",Num(m_sharpness));
     IniWrite(L"FrameGeneration",L"enabled",m_frameGeneration?L"1":L"0");
+    IniWrite(L"FrameGeneration",L"backend",m_fgBackend==1?L"xefg":L"fsr");
+    IniWrite(L"XeFG",L"multiplier",Num(m_xefgMultiplier));
+    IniWrite(L"XeFG",L"experimental_depth",m_xefgExperimentalDepth?L"1":L"0");
+    IniWrite(L"XeFG",L"ExtraPacing",m_xefgExtraPacing?L"1":L"0");
+    // Persist the runtime diagnostic-log preference before NRLive is launched.
+    IniWrite(L"Logging",L"enabled",std::wstring(m_loggingEnabled ? L"1" : L"0"));
     IniWrite(L"FrameLimiter",L"enabled",m_frameLimiter?L"1":L"0");
     IniWrite(L"FrameLimiter",L"fps",Num(m_fpsLimit));
     IniWrite(L"FrameLimiter",L"method",Num(m_limiterMethod));
@@ -1590,7 +1656,47 @@ void CDlss5SwapperDlg::StartNrLive()
         InvalidateDesignRect(CRect(22,82,578,395));
     }
     SaveSettings();
-    if(GetFileAttributesW(m_nrLiveExe.c_str())==INVALID_FILE_ATTRIBUTES) { SetStatus(L"未找到 NRLive.exe：请将 NRLive 放入程序目录的 nrlive 文件夹"); return; }
+
+    // Flush the profile API cache before NRLive starts. Verify the exact file
+    // and values that the child process is expected to consume; this is
+    // especially important when the launcher runs NRLive elevated.
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, m_configPath.c_str());
+    const std::wstring fgEnabledReadback = IniRead(L"FrameGeneration", L"enabled", L"<missing>");
+    const std::wstring fgBackendReadback = IniRead(L"FrameGeneration", L"backend", L"<missing>");
+    const std::wstring xeMultiplierReadback = IniRead(L"XeFG", L"multiplier", L"<missing>");
+    const std::wstring xeDepthReadback = IniRead(L"XeFG", L"experimental_depth", L"<missing>");
+    const std::wstring xeExtraPacingReadback = IniRead(L"XeFG", L"ExtraPacing", L"<missing>");
+    const std::wstring loggingEnabledReadback = IniRead(L"Logging", L"enabled", L"<missing>");
+    const std::wstring launchLog = m_configDir + L"\\NRLive-launch.log";
+    AppendNrLiveInstallLog(launchLog, L"========== MFC launch ==========");
+    AppendNrLiveInstallLog(launchLog, L"EXE=" + m_nrLiveExe);
+    AppendNrLiveInstallLog(launchLog, L"Config=" + m_configPath);
+    AppendNrLiveInstallLog(launchLog, L"WorkingDirectory=" + m_configDir);
+    AppendNrLiveInstallLog(launchLog, L"FG UI: enabled=" + std::wstring(m_frameGeneration ? L"1" : L"0") +
+        L", backend=" + std::wstring(m_fgBackend == 1 ? L"xefg" : L"fsr") +
+        L", multiplier=" + Num(m_xefgMultiplier) +
+        L", experimental_depth=" + std::wstring(m_xefgExperimentalDepth ? L"1" : L"0") +
+        L", ExtraPacing=" + std::wstring(m_xefgExtraPacing ? L"1" : L"0"));
+    AppendNrLiveInstallLog(launchLog, L"Logging.enabled=" + loggingEnabledReadback);
+    AppendNrLiveInstallLog(launchLog, L"FG INI readback: enabled=" + fgEnabledReadback +
+        L", backend=" + fgBackendReadback + L", multiplier=" + xeMultiplierReadback +
+        L", experimental_depth=" + xeDepthReadback + L", ExtraPacing=" + xeExtraPacingReadback);
+
+    if (fgEnabledReadback != (m_frameGeneration ? L"1" : L"0") ||
+        fgBackendReadback != (m_fgBackend == 1 ? L"xefg" : L"fsr") ||
+        xeMultiplierReadback != Num(m_xefgMultiplier) ||
+        xeDepthReadback != (m_xefgExperimentalDepth ? L"1" : L"0") ||
+        xeExtraPacingReadback != (m_xefgExtraPacing ? L"1" : L"0")) {
+        AppendNrLiveInstallLog(launchLog, L"ABORT: FrameGeneration INI readback does not match the MFC selection.");
+        SetStatus(L"帧生成配置写入校验失败，已阻止启动；请查看 NRLive-launch.log");
+        MessageBoxW(L"控制台写入的 XeFG 配置与 INI 回读结果不一致，已取消启动。请检查 NRLive-launch.log。", L"帧生成配置校验失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (m_fgBackend == 1 && !m_frameGeneration) {
+        AppendNrLiveInstallLog(launchLog, L"WARNING: XeFG backend is selected but FrameGeneration.enabled=0; frame generation is disabled.");
+    }
+
+    if(GetFileAttributesW(m_nrLiveExe.c_str())==INVALID_FILE_ATTRIBUTES) { SetStatus(L"未找到 NRLive.exe：请将 NRLive 放入程序目录的 nrlive 文件夹"); AppendNrLiveInstallLog(launchLog, L"ABORT: NRLive.exe does not exist."); return; }
     if(m_targetMode==1 && (m_targetText.empty() || _wtoi(m_targetText.c_str())<=0)) { SetStatus(L"请先选择一个有效的窗口目标"); m_targetPopup=true; RefreshCaptureTargets(); InvalidateDesignRect(CRect(305,278,552,625)); return; }
     if(m_targetMode==1) {
         DWORD pid=(DWORD)_wtoi(m_targetText.c_str());
@@ -1617,11 +1723,18 @@ void CDlss5SwapperDlg::StartNrLive()
         args += L" --upscaler ";
         args += (m_upscaler==0 ? L"fsr4" : (m_upscaler==1 ? L"fsr31" : L"none"));
     }
+    AppendNrLiveInstallLog(launchLog, L"Arguments=" + args);
+    AppendNrLiveInstallLog(launchLog, L"Verb=" + std::wstring(m_runAsAdmin ? L"runas" : L"open"));
     SHELLEXECUTEINFOW sei{}; sei.cbSize=sizeof(sei); sei.fMask=SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb=m_runAsAdmin?L"runas":L"open"; sei.lpFile=m_nrLiveExe.c_str(); sei.lpParameters=args.c_str();
     sei.lpDirectory=m_configDir.c_str(); sei.nShow=SW_SHOWNORMAL;
-    if(!ShellExecuteExW(&sei)) SetStatus(L"启动 NRLive 失败，错误码："+Num((int)GetLastError()));
+    if(!ShellExecuteExW(&sei)) {
+        const DWORD launchError = GetLastError();
+        AppendNrLiveInstallLog(launchLog, L"ShellExecuteEx FAILED; GetLastError=" + Num((int)launchError));
+        SetStatus(L"启动 NRLive 失败，错误码："+Num((int)launchError));
+    }
     else {
+        AppendNrLiveInstallLog(launchLog, L"ShellExecuteEx succeeded; process handle returned.");
         m_startSwitchOn=true;
         m_startCountdownActive=(m_delay>0);
         m_startCountdownEnd=GetTickCount64()+(ULONGLONG)m_delay*1000ULL;
@@ -1727,7 +1840,7 @@ void CDlss5SwapperDlg::InvalidateMainViewport()
 {
     // Scrolling/reflow changes the visible feature-card content and scrollbar,
     // but the header, settings button and footer remain untouched.
-    InvalidateDesignRect(CRect(22,375,584,1035));
+    InvalidateDesignRect(CRect(22,375,584,1175));
 }
 
 void CDlss5SwapperDlg::InvalidateComboRegion(int comboId, bool includePopup)
@@ -1851,13 +1964,13 @@ bool CDlss5SwapperDlg::HandleComboPopupClick(CPoint p)
             InvalidateDesignRect(CRect(22,375,578,465));
             break;
         case 4: // Frame limiter method; include its dependent controls at the current scroll offset.
-            InvalidatePageContentRect(CRect(22,930,558,1175+m_scrollOffset));
+            InvalidatePageContentRect(CRect(22,930,558,1315+m_scrollOffset));
             break;
         case 6: // HUD preset changes tiles and preview; account for page scrolling.
-            InvalidatePageContentRect(CRect(22,600,558,1175+m_scrollOffset));
+            InvalidatePageContentRect(CRect(22,600,558,1315+m_scrollOffset));
             break;
         case 7: // HUD position also changes preview placement; account for page scrolling.
-            InvalidatePageContentRect(CRect(22,640,558,1175+m_scrollOffset));
+            InvalidatePageContentRect(CRect(22,640,558,1315+m_scrollOffset));
             break;
         case 8: // Startup countdown (Settings page)
             InvalidateDesignRect(CRect(260,320,558,380));
@@ -1929,7 +2042,7 @@ void CDlss5SwapperDlg::DrawNrChoicePopup(Graphics& g)
     // NR content is scrolled and the page itself is translated by -140px.
     // Keep the popup inside the scroll viewport in content coordinates.
     const int viewTop=515+m_scrollOffset;
-    const int viewBottom=1175+m_scrollOffset;
+    const int viewBottom=1315+m_scrollOffset;
     const int availableH=(std::max)(0,viewBottom-viewTop);
     const int popupH=(std::min)(totalH,availableH);
     if(popupH<itemH) { m_nrOpenChoice=-1; return; }
@@ -2008,17 +2121,64 @@ void CDlss5SwapperDlg::DrawPictureTab(Graphics& g)
     if(m_upscalerSupported) DrawCombo(g,35,555,520,L"超分辨率",{L"FSR 4",L"FSR 3.1",L"原生分辨率"},m_upscaler,3);
     else T(g,L"当前 NRLive 版本不支持 --upscaler，已隐藏超分辨率选择",35,562,11,C(255,160,150,165));
     DrawSlider(g,0,35,615,470,L"锐度",m_sharpness,0,100);
-    DrawToggle(g,35,680,L"帧生成（在游戏每绘制的两帧之间生成一帧）",m_frameGeneration);
-    Round(g,RectF(35,720,520,115),9,C(255,27,25,34)); Outline(g,RectF(35,720,520,115),9,C(255,62,51,68));
-    DrawToggle(g,52,735,L"帧率限制",m_frameLimiter);
-    DrawSlider(g,1,52,780,460,L"限制为",m_fpsLimit,15,500,L" fps");
-    DrawButton(g,RectF(35,855,520,45),m_morePicture?L"收起更多设置  ▲":L"更多设置  ▼");
+    DrawToggle(g,35,680,L"启用帧生成",m_frameGeneration);
+
+    // Frame-generation backend selector. FSR remains the default and is not
+    // removed; XeFG is explicitly marked experimental.
+    T(g,L"帧生成后端",35,725,12,C(255,224,218,232),true);
+    const wchar_t* backendNames[2]={L"AMD FSR 帧生成",L"XeFG 帧生成"};
+    for(int i=0;i<2;++i) {
+        m_fgBackendRects[i]=CRect(35+i*263,750,35+i*263+257,794);
+        RectF r((REAL)m_fgBackendRects[i].left,(REAL)m_fgBackendRects[i].top,
+                (REAL)m_fgBackendRects[i].Width(),(REAL)m_fgBackendRects[i].Height());
+        Round(g,r,7,(m_fgBackend==i)?C(255,75,42,96):C(255,29,27,36));
+        Outline(g,r,7,(m_fgBackend==i)?C(255,157,94,190):C(255,62,51,68),1.0f);
+        T(g,backendNames[i],r.X+18,r.Y+13,12,
+          (m_fgBackend==i)?C(255,245,237,250):C(255,178,172,185),true);
+    }
+
+    // XeFG controls map directly to the runtime keys read by NRLive.exe.
+    const bool xe=m_fgBackend==1;
+    T(g,L"XeFG 运行参数",35,812,12,xe?C(255,224,218,232):C(255,110,105,118),true);
+    m_xefgDepthRect=CRect(35,835,555,870);
+    Round(g,RectF(35,835,520,35),6,C(255,27,25,34));
+    Outline(g,RectF(35,835,520,35),6,C(255,62,51,68),1.0f);
+    T(g,m_xefgExperimentalDepth?L"✓ 启用实验性屏幕空间伪深度":L"○ 关闭实验性屏幕空间伪深度",
+      48,844,11,xe?C(255,220,211,230):C(255,115,109,122),false);
+
+    T(g,L"帧生成总倍数",35,885,11,xe?C(255,224,218,232):C(255,110,105,118),true);
+    const std::wstring multiplierLabel=std::to_wstring(m_xefgMultiplier)+L"X";
+    T(g,multiplierLabel.c_str(),480,882,15,xe?C(255,210,170,245):C(255,115,109,122),true);
+    m_xefgSliderRect=CRect(55,910,535,950);
+    const float sliderLeft=65.0f, sliderRight=525.0f, sliderY=930.0f;
+    const float sliderRatio=(float)(m_xefgMultiplier-2)/28.0f;
+    const float knobX=sliderLeft+sliderRatio*(sliderRight-sliderLeft);
+    Round(g,RectF(sliderLeft,sliderY-3,sliderRight-sliderLeft,6),3,C(255,58,50,68));
+    Round(g,RectF(sliderLeft,sliderY-3,knobX-sliderLeft,6),3,xe?C(255,157,94,190):C(255,83,75,92));
+    SolidBrush xeFgKnobBrush(xe?C(255,210,170,245):C(255,125,118,132));
+    g.FillEllipse(&xeFgKnobBrush,RectF(knobX-9,sliderY-9,18,18));
+    T(g,L"2X",55,952,9,C(255,145,138,153));
+    T(g,L"30X",505,952,9,C(255,145,138,153));
+    T(g,L"30X 表示 1 个真实帧 + 29 个插帧；实际倍数取决于运行时和设备能力。",
+      35,970,9,C(255,165,145,112));
+    m_xefgExtraPacingRect=CRect(35,990,555,1025);
+    Round(g,RectF(35,990,520,35),6,C(255,27,25,34));
+    Outline(g,RectF(35,990,520,35),6,C(255,62,51,68),1.0f);
+    T(g,m_xefgExtraPacing?L"✓ 启用额外帧节奏控制（ExtraPacing）":L"○ 关闭额外帧节奏控制（ExtraPacing）",
+      48,999,11,xe?C(255,220,211,230):C(255,115,109,122),false);
+
+    Round(g,RectF(35,1020,520,115),9,C(255,27,25,34));
+    Outline(g,RectF(35,1020,520,115),9,C(255,62,51,68));
+    DrawToggle(g,52,1035,L"帧率限制",m_frameLimiter);
+    DrawSlider(g,1,52,1080,460,L"限制为",m_fpsLimit,15,500,L" fps");
+    DrawButton(g,RectF(35,1145,520,45),m_morePicture?L"收起更多设置  ▲":L"更多设置  ▼");
     if(m_morePicture) {
-        T(g,L"高级设置",40,925,13,C(255,224,218,232),true);
-        DrawCombo(g,35,955,520,L"限帧方式",{L"平滑",L"低延迟"},m_limiterMethod,4);
-        T(g,L"此项对应 scaleconfig.ini 中 [FrameLimiter] method",45,1020,10,C(255,145,140,155));
+        T(g,L"高级设置",40,1215,13,C(255,224,218,232),true);
+        DrawCombo(g,35,1245,520,L"限帧方式",{L"平滑",L"低延迟"},m_limiterMethod,4);
+        T(g,L"scaleconfig.ini: [FrameLimiter] method",45,1305,10,C(255,145,140,155));
     }
 }
+
 static int NrScaleForKey(const std::wstring& key)
 {
     if(key==L"MochizukiRenoProxyAnchor") return 10;
@@ -2445,9 +2605,9 @@ void CDlss5SwapperDlg::DrawOverlayTab(Graphics& g)
 int CDlss5SwapperDlg::GetCurrentContentBottom() const
 {
     // Content coordinates are in the 600x1240 design canvas.
-    // The viewport is y=515..1175. These bottoms grow when advanced
+    // The viewport is y=515..1315. These bottoms grow when advanced
     // sections are opened, allowing the page to scroll instead of clipping.
-    if (m_tab == 0) return m_morePicture ? 1215 : 970;
+    if (m_tab == 0) return m_morePicture ? 1385 : 1200;
     if (m_tab == 1) {
         int y=610; std::wstring group; bool expanded=true;
         for(size_t i=0;i<m_nrSettings.size();++i){
@@ -2464,7 +2624,7 @@ int CDlss5SwapperDlg::GetCurrentContentBottom() const
 void CDlss5SwapperDlg::UpdateScrollRange()
 {
     constexpr int viewportTop = 515;
-    constexpr int viewportBottom = 1175;
+    constexpr int viewportBottom = 1315;
     const int contentBottom = GetCurrentContentBottom();
     m_scrollMax = (std::max)(0, contentBottom - viewportBottom);
     m_scrollOffset = (std::clamp)(m_scrollOffset, 0, m_scrollMax);
@@ -2479,8 +2639,8 @@ void CDlss5SwapperDlg::DrawScrollBar(Graphics& g)
 
     constexpr float trackX = 565.0f;
     constexpr float trackY = 522.0f;
-    constexpr float trackH = 642.0f;
-    constexpr float viewportH = 660.0f;
+    constexpr float trackH = 782.0f;
+    constexpr float viewportH = 800.0f;
     const float contentH = viewportH + static_cast<float>(m_scrollMax);
     const float thumbH = (std::max)(42.0f, trackH * viewportH / contentH);
     const float travel = trackH - thumbH;
@@ -2509,7 +2669,7 @@ void CDlss5SwapperDlg::DrawInterface(Graphics& g,int cx,int cy)
     Outline(g,RectF(4,4,592,1232),22,C(255,107,62,134),1.5f);
     // Keep the console title visible. The large master switch is rendered
     // inside the first control panel below, matching the requested layout.
-    T(g,L"DLSS5控制台 V2.0",30,22,16,C(255,231,224,240),true);
+    T(g,L"DLSS5控制台 V 3.0",30,22,16,C(255,231,224,240),true);
     m_startToggleRect = CRect(164,101,274,149);
     std::wstring startHint;
     if (m_startSwitchOn) {
@@ -2592,12 +2752,17 @@ void CDlss5SwapperDlg::DrawInterface(Graphics& g,int cx,int cy)
         std::wstring targetLabel=m_targetMode==0?L"无需选择目标窗口":(m_targetText.empty()?L"点击选择目标并刷新列表":(m_targetLabel.empty()?m_targetText:m_targetLabel));
         T(g,targetLabel.c_str(),320,294,9,C(255,215,205,224));
 
-        // Administrator toggle and startup countdown share one row.
-        // Keep the countdown group left of the fixed right-side toggle switch.
-        DrawToggle(g,52,333,L"以管理员身份运行",m_runAsAdmin);
+        // Administrator toggle and startup countdown share one balanced row.
+        // Keep every control on a single line with clear spacing and no overlap.
+        T(g,L"以管理员身份运行",52,335,13,C(255,207,202,214));
+        Round(g,RectF(205,329,58,32),16,m_runAsAdmin?C(255,116,54,153):C(255,54,53,62));
+        SolidBrush adminSwitchKnob(m_runAsAdmin?C(255,238,230,243):C(255,170,165,176));
+        g.FillEllipse(&adminSwitchKnob,m_runAsAdmin?RectF(233,334,22,22):RectF(209,334,22,22));
+        T(g,L"启动倒计时",278,339,10,C(255,180,161,194));
+        // Restore the original combo width; the label area is empty so the
+        // dropdown keeps its full 150px field width without overlapping.
         DrawCombo(g,288,330,260,L"",{L"3 秒",L"5 秒",L"10 秒",L"15 秒",L"20 秒",L"30 秒"},
             m_delay==3?0:m_delay==5?1:m_delay==10?2:m_delay==15?3:m_delay==20?4:5,8);
-        T(g,L"启动倒计时",268,339,10,C(255,180,161,194));
 
         // Hotkeys section.
         Round(g,RectF(35,408,530,245),9,C(255,29,25,35));
@@ -2724,7 +2889,7 @@ void CDlss5SwapperDlg::DrawInterface(Graphics& g,int cx,int cy)
     g.TranslateTransform(0.0f, -140.0f);
     DrawTabs(g);
     // Reserve the right gutter for the fixed scrollbar; page controls must not paint beneath it.
-    g.SetClip(RectF(25.0f, 515.0f, 533.0f, 660.0f));
+    g.SetClip(RectF(25.0f, 515.0f, 533.0f, 800.0f));
     g.TranslateTransform(0.0f, -static_cast<REAL>(m_scrollOffset));
     if(m_tab==0) DrawPictureTab(g);
     else if(m_tab==1) DrawNrTab(g);
@@ -2914,7 +3079,7 @@ void CDlss5SwapperDlg::ToggleAt(CPoint p)
     bool pageContent=false;
 
     // Settings-page administrator toggle.
-    if(m_settingsOpen && p.y>=330&&p.y<=370&&p.x>=30&&p.x<=565) {
+    if(m_settingsOpen && p.y>=326&&p.y<=366&&p.x>=201&&p.x<=267) {
         m_runAsAdmin=!m_runAsAdmin;
         SaveProfile();
         InvalidateDesignRect(CRect(35,325,560,375));
@@ -2926,9 +3091,28 @@ void CDlss5SwapperDlg::ToggleAt(CPoint p)
             m_frameGeneration=!m_frameGeneration;
             dirty=CRect(30,675,560,715); pageContent=true; changed=true;
         }
-        else if(p.y>=735&&p.y<=765) {
+        else if(m_fgBackendRects[0].PtInRect(p) || m_fgBackendRects[1].PtInRect(p)) {
+            m_fgBackend=m_fgBackendRects[1].PtInRect(p)?1:0;
+            dirty=CRect(28,720,560,975); pageContent=true; changed=true;
+        }
+        else if(m_xefgDepthRect.PtInRect(p)) {
+            m_xefgExperimentalDepth=!m_xefgExperimentalDepth;
+            dirty=CRect(28,805,560,975); pageContent=true; changed=true;
+        }
+        else if(m_xefgExtraPacingRect.PtInRect(p)) {
+            m_xefgExtraPacing=!m_xefgExtraPacing;
+            dirty=CRect(28,955,560,1020); pageContent=true; changed=true;
+        }
+        else if(m_xefgSliderRect.PtInRect(p)) {
+            m_draggingXeFGSlider=true;
+            SetCapture();
+            const int x=(std::clamp<LONG>)(p.x,65L,525L);
+            m_xefgMultiplier=(std::clamp)(2+(int)std::lround((x-65)*28.0/460.0),2,30);
+            dirty=CRect(28,875,560,985); pageContent=true; changed=true;
+        }
+        if(!changed && p.y>=1025&&p.y<=1065) {
             m_frameLimiter=!m_frameLimiter;
-            dirty=CRect(45,730,555,770); pageContent=true; changed=true;
+            dirty=CRect(45,1015,555,1135); pageContent=true; changed=true;
         }
     }
     else if(m_tab==1) {
@@ -2936,7 +3120,7 @@ void CDlss5SwapperDlg::ToggleAt(CPoint p)
             m_nrEnabled=!m_nrEnabled;
             // The master switch changes enabled/disabled styling of all NR
             // rows, so repaint the NR content region, not the entire window.
-            dirty=CRect(22,555,558,1175+m_scrollOffset);
+            dirty=CRect(22,555,558,1315+m_scrollOffset);
             pageContent=true; changed=true;
         }
     }
@@ -3016,17 +3200,17 @@ void CDlss5SwapperDlg::HitTest(CPoint p)
     }
 
 
-    if(p.y>=855&&p.y<=905&&m_tab==0) {
+    if(p.y>=1145&&p.y<=1190&&m_tab==0) {
             m_morePicture=!m_morePicture; UpdateScrollRange();
-            InvalidatePageContentRect(CRect(22,850,558,1175+m_scrollOffset));
-            InvalidateDesignRect(CRect(558,375,584,1035));
+            InvalidateMainViewport();
+            InvalidateDesignRect(CRect(558,375,584,1175));
             return;
         }
     if(m_tab==2) {
         const int afterTiles=730+(((int)m_hudTileMap.size()+1)/2)*42+8;
         if(p.y>=afterTiles+58&&p.y<=afterTiles+100&&p.x>=35&&p.x<=555) {
                 m_moreOverlay=!m_moreOverlay; UpdateScrollRange();
-                InvalidatePageContentRect(CRect(22,afterTiles+50,558,1175+m_scrollOffset));
+                InvalidatePageContentRect(CRect(22,afterTiles+50,558,1315+m_scrollOffset));
                 InvalidateDesignRect(CRect(558,375,584,1035));
                 return;
             }
@@ -3202,7 +3386,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
                 m_scrollOffset=0;
                 UpdateScrollRange();
                 m_openCombo=-1;
-                InvalidateDesignRect(CRect(30,340,584,1035));
+                InvalidateDesignRect(CRect(22,340,584,1175));
                 return;
             }
         }
@@ -3214,7 +3398,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
     }
 
     // Scrollbar thumb can be dragged; clicking the track pages the content.
-    if(m_scrollMax > 0 && p.x >= 558 && p.x <= 582 && p.y >= 515 && p.y <= 1175) {
+    if(m_scrollMax > 0 && p.x >= 558 && p.x <= 582 && p.y >= 515 && p.y <= 1315) {
         if(m_scrollThumb.PtInRect(p)) {
             m_draggingScroll = true;
             m_scrollDragStartY = p.y;
@@ -3238,7 +3422,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
         if(m_nrOpenChoice>=0 && HandleNrChoicePopupClick(nrp)) return;
         if(nrp.y>=560&&nrp.y<=590&&nrp.x>=30&&nrp.x<=555){
             m_nrEnabled=!m_nrEnabled; SaveSettings();
-            InvalidatePageContentRect(CRect(22,555,558,1175+m_scrollOffset));
+            InvalidatePageContentRect(CRect(22,555,558,1315+m_scrollOffset));
             return;
         }
         // The advanced-settings control is a layout-changing action. Hit-test it
@@ -3255,7 +3439,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
             const int changedFrom=group.first.top-3;
             m_nrGroupExpanded[group.second]=!m_nrGroupExpanded[group.second];
             UpdateScrollRange();
-            InvalidatePageContentRect(CRect(22,changedFrom,558,1175+m_scrollOffset));
+            InvalidatePageContentRect(CRect(22,changedFrom,558,1315+m_scrollOffset));
             InvalidateDesignRect(CRect(558,375,584,1035)); // scrollbar thumb/range
             return;
         }
@@ -3265,7 +3449,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
                 auto& st=m_nrSettings[i];
                 if(st.kind==L"toggle"){
                     m_nrValues[i]=!m_nrValues[i]; SaveSettings();
-                    InvalidatePageContentRect(CRect(22,r.top-3,558,1175+m_scrollOffset));
+                    InvalidatePageContentRect(CRect(22,r.top-3,558,1315+m_scrollOffset));
                 } else if(st.kind==L"choice"){
                     const int oldChoice=m_nrOpenChoice;
                     const CRect oldPopup=m_nrChoicePopupRect;
@@ -3276,7 +3460,7 @@ void CDlss5SwapperDlg::OnLButtonDown(UINT nFlags,CPoint point)
                         const auto& choice=m_nrSettings[m_nrOpenChoice];
                         const CRect anchor=m_nrHitRects[m_nrOpenChoice];
                         const int itemH=30, totalH=choice.choices*itemH;
-                        const int viewTop=515+m_scrollOffset, viewBottom=1175+m_scrollOffset;
+                        const int viewTop=515+m_scrollOffset, viewBottom=1315+m_scrollOffset;
                         const int popupH=(std::min)(totalH,(std::max)(0,viewBottom-viewTop));
                         int top=anchor.bottom+2;
                         if(top+popupH>viewBottom) top=anchor.top-popupH-2;
@@ -3314,8 +3498,8 @@ void CDlss5SwapperDlg::OnMouseMove(UINT nFlags,CPoint point)
 
     if(m_draggingScroll && m_scrollMax > 0) {
         constexpr int trackY = 522;
-        constexpr int trackH = 642;
-        constexpr int viewportH = 660;
+        constexpr int trackH = 782;
+        constexpr int viewportH = 800;
         const float contentH = static_cast<float>(viewportH + m_scrollMax);
         const float thumbH = (std::max)(42.0f, trackH * viewportH / contentH);
         const float travel = trackH - thumbH;
@@ -3324,6 +3508,15 @@ void CDlss5SwapperDlg::OnMouseMove(UINT nFlags,CPoint point)
         m_scrollOffset = (std::clamp)(m_scrollStartOffset + static_cast<int>(
             static_cast<float>(deltaY) * m_scrollMax / newTravel), 0, m_scrollMax);
         InvalidateMainViewport();
+    }
+    else if(m_draggingXeFGSlider) {
+        p.y+=m_scrollOffset;
+        const int x=(std::clamp<LONG>)(p.x,65L,525L);
+        const int value=(std::clamp)(2+(int)std::lround((x-65)*28.0/460.0),2,30);
+        if(value!=m_xefgMultiplier) {
+            m_xefgMultiplier=value;
+            InvalidatePageContentRect(CRect(28,875,560,985));
+        }
     }
     else if(m_draggingSlider) {
         if(m_activeNrSlider>=0) {
@@ -3376,7 +3569,7 @@ BOOL CDlss5SwapperDlg::OnMouseWheel(UINT nFlags, short zDelta, CPoint screenPoin
         if (popup.PtInRect(p) || anchor.PtInRect(p)) return TRUE;
     }
 
-    if (!m_settingsOpen && p.y >= 515 && p.y <= 1175 && m_scrollMax > 0) {
+    if (!m_settingsOpen && p.y >= 515 && p.y <= 1315 && m_scrollMax > 0) {
         const int oldOffset = m_scrollOffset;
         const int step = (zDelta > 0) ? -90 : 90;
         m_scrollOffset = (std::clamp)(m_scrollOffset + step, 0, m_scrollMax);
@@ -3391,6 +3584,7 @@ BOOL CDlss5SwapperDlg::OnMouseWheel(UINT nFlags, short zDelta, CPoint screenPoin
 }
 void CDlss5SwapperDlg::OnLButtonUp(UINT nFlags,CPoint point)
 {
+    if(m_draggingXeFGSlider) { m_draggingXeFGSlider=false; ReleaseCapture(); SaveSettings(); }
     if(m_draggingSlider) { m_draggingSlider=false; m_activeSlider=-1; m_activeNrSlider=-1; ReleaseCapture(); SaveSettings(); }
     if(m_draggingScroll) { m_draggingScroll=false; ReleaseCapture(); }
     CDialog::OnLButtonUp(nFlags,point);
